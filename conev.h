@@ -72,7 +72,7 @@ struct eval {
     evcb_t cb;
     
     short tv_type;
-    long tv_ms;
+    int64_t tv_ms;
     struct eval *tv_next, *tv_prev;
     
     evcb_t after_conn_cb;
@@ -141,7 +141,7 @@ struct eval *next_event(struct poolhd *pool, int *offs, int *type, int ms);
 
 int mod_etype(struct poolhd *pool, struct eval *val, int type);
 
-void set_timer(struct poolhd *pool, struct eval *val, long ms, short type);
+void set_timer(struct poolhd *pool, struct eval *val, int64_t ms, short type);
 
 void remove_timer(struct poolhd *pool, struct eval *val);
 
