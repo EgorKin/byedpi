@@ -246,7 +246,7 @@ static int64_t time_ms(void)
 }
 
 
-void set_timer(struct poolhd *pool, struct eval *val, long ms, short type)
+void set_timer(struct poolhd *pool, struct eval *val, int64_t ms, short type)
 {
     if (val->tv_ms) {
         return;
