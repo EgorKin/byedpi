@@ -28,6 +28,7 @@
         #define POLLERR EPOLLERR
         #define POLLHUP EPOLLHUP
         #define POLLRDHUP EPOLLRDHUP
+        #define POLLNVAL EPOLLNVAL
     #else
         #include <sys/poll.h>
     #endif
