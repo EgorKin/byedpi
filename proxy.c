@@ -728,7 +728,13 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     ssize_t n = 0;
     bool wait = false;
     struct eval *pair = val->pair;
-    
+
+    if (etype & (POLLERR | POLLHUP | POLLNVAL)) {
+        return -1;
+    }
+    if ((etype & POLLRDHUP) && !val->buff && !(etype & POLLIN)) {
+        return -1;
+    }
     if (etype == POLLTIMEOUT && val->tv_type == TV_TIMEOUT) {
         LOG(LOG_S, "timeout (%u) (fd=%d, addr=%s)\n", 
             val->to_count, val->fd, straddr(val->addr).s);
@@ -766,7 +772,10 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     val->buff = buff;
     do {
         n = tcp_recv_hook(pool, val, buff);
-        if (n == 0) break;
+        if (n == 0) {
+            // закрываем туннель, чтобы POLLRDHUP не крутил epoll вхолостую
+            return -1;
+        }
         if (n < 0 ) return -1;
         
         ssize_t sn = tcp_send_hook(pool, pair, buff, &n, &wait);
@@ -799,6 +808,9 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
 
 int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
 {
+    if (et & (POLLERR | POLLHUP | POLLNVAL)) {
+        return -1;
+    }
     struct buffer *buff = buff_ppop(pool, params.bfsize);
     if (!buff) {
         return -1;
