@@ -74,7 +74,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           sed -i 's/ -O./ -Os/' Makefile
-          CFLAGS="-static-libgcc -static" \
+          EXTRA_CFLAGS=""
+          case "$ARCH" in
+            *armv7*)
+              EXTRA_CFLAGS="-march=armv7-a -mtune=cortex-a7 -fomit-frame-pointer"
+              ;;
+          esac
+          CFLAGS="-static-libgcc -static $EXTRA_CFLAGS" \
           LDFLAGS="-static-libgcc -static -s" \
           make -j$(nproc) CC=$TOOL-gcc LD=$TOOL-ld AR=$TOOL-ar NM=$TOOL-nm STRIP=$TOOL-strip || exit 1
           tar -czvf byedpi-$ARCH.tar.gz ciadpi
