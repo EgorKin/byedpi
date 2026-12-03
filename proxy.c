@@ -855,6 +855,15 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
             uniperror("mod_etype");
             return -1;
         }
+    
+        if (mod_etype(pool, val, _POLLDEF) || mod_etype(pool, pair, _POLLDEF)) {
+            return -1;
+        }
+        #ifdef __linux__
+        if (can_splice(val, pair)) {
+            return do_splice_tunnel(pool, val, pair);
+        }
+        #endif
     }
     #ifdef __linux__
     if (!(etype & POLLOUT) && can_splice(val, pair)) {
