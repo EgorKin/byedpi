@@ -759,7 +759,12 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (dp->mod_http) return false;
     
     unsigned int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
-    return val->round_count > max_r || pair->round_count > max_r;
+    /* Если данные идут от сервера к клиенту (val->flag == FLAG_CONN),
+       достаточно, чтобы клиент уже завершил раунд (pair->round_count >= max_r) */
+    if (val->flag == FLAG_CONN) {
+        return pair->round_count >= max_r;
+    }
+    return val->round_count > max_r;
 }
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
