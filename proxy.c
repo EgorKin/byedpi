@@ -778,6 +778,13 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
         }
         if (n < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                /* Проверяем, не висит ли на сокете полуобрыв (FIN / EOF),
+                   из-за которого старое ядро ARM возвращает EAGAIN в splice() */
+                char probe;
+                ssize_t pr = recv(val->fd, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
+                if (pr == 0 || (pr < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                    return -1;
+                }
                 return 0;
             }
             if (errno == EINTR) {
@@ -841,7 +848,7 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     if (etype & (POLLERR | POLLHUP | POLLNVAL)) {
         return -1;
     }
-    if ((etype & POLLRDHUP) && !val->buff && !(etype & POLLIN)) {
+    if ((etype & POLLRDHUP) && !val->buff) {
         return -1;
     }
     if (etype == POLLTIMEOUT && val->tv_type == TV_TIMEOUT) {
@@ -868,8 +875,8 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
         buff_push(pool, val->buff);
         val->buff = 0;
         
-        if (mod_etype(pool, val, POLLIN) ||
-                mod_etype(pool, pair, POLLIN)) {
+        if (mod_etype(pool, val, _POLLDEF) ||
+                mod_etype(pool, pair, _POLLDEF)) {
             uniperror("mod_etype");
             return -1;
         }
