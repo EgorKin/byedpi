@@ -77,7 +77,7 @@ jobs:
           EXTRA_CFLAGS=""
           case "$ARCH" in
             *armv7*)
-              EXTRA_CFLAGS="-march=armv7-a -mtune=cortex-a7 -fomit-frame-pointer"
+              EXTRA_CFLAGS="-D_GNU_SOURCE -march=armv7-a -mtune=cortex-a7 -fomit-frame-pointer"
               ;;
           esac
           CFLAGS="-static-libgcc -static $EXTRA_CFLAGS" \
