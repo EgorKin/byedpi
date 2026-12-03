@@ -1,5 +1,9 @@
 #include "proxy.h"
 
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,11 +37,12 @@
         extern int accept4(int, struct sockaddr *__restrict, socklen_t *__restrict, int);
     #endif
     #ifdef __linux__
-        #ifndef _GNU_SOURCE
-        #define _GNU_SOURCE
+        #ifndef SPLICE_F_MOVE
+        #define SPLICE_F_MOVE 1
         #endif
-        #include <sys/types.h>
-        extern ssize_t splice(int, off_t *, int, off_t *, size_t, unsigned int);
+        #ifndef SPLICE_F_NONBLOCK
+        #define SPLICE_F_NONBLOCK 2
+        #endif
         /* For SO_ORIGINAL_DST only (which is 0x50) */
         #include "linux/netfilter_ipv4.h"
         #ifndef IP6T_SO_ORIGINAL_DST
@@ -744,10 +749,10 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (!dp) {
         return val->round_count >= 1 || pair->round_count >= 1;
     }
-    if (dp->hosts || dp->proto || dp->ipset || dp->pf) return false;
+    if (dp->hosts || dp->proto || dp->ipset || dp->pf[0] || dp->pf[1]) return false;
     if (dp->parts_n || dp->mod_http || dp->tlsrec_n || dp->tlsminor) return false;
     
-    int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
+    unsigned int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
     return val->round_count > max_r && pair->round_count > max_r;
 }
 
@@ -853,6 +858,7 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
         return do_splice_tunnel(pool, val, pair);
     }
     #endif
+
     struct buffer *buff = buff_pop(pool, params.bfsize);
     if (!buff) {
         return -1;
@@ -1188,7 +1194,7 @@ int start_event_loop(int srvfd)
         fcntl(splice_pipe[1], F_SETPIPE_SZ, 65536);
     }
     #endif
-    
+
     struct poolhd *pool = init_pool(params.max_open * 2 + 1);
     if (!pool) {
         close(srvfd);
@@ -1202,14 +1208,12 @@ int start_event_loop(int srvfd)
     loop_event(pool);
     
     LOG(LOG_S, "exit\n");
-
     #ifdef __linux__
     if (splice_pipe[0] >= 0) {
         close(splice_pipe[0]);
         close(splice_pipe[1]);
     }
     #endif
-    
     destroy_pool(pool);
     return 0;
 }
