@@ -769,6 +769,7 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
 {
+    if (val->buff) return 0;
     const unsigned int flags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK;
     while (1) {
         ssize_t n = splice(val->fd, NULL, splice_pipe[1], NULL, 65536, flags);
@@ -785,6 +786,7 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
             return -1;
         }
         val->recv_count += n;
+        val->round_sent += n;
         
         ssize_t sent = 0;
         while (sent < n) {
@@ -802,13 +804,21 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
                 if (!buff) {
                     return -1;
                 }
-                ssize_t r = read(splice_pipe[0], buff->data, rem);
-                if (r <= 0) {
+                size_t total = 0;
+                while (total < rem) {
+                    ssize_t r = read(splice_pipe[0], buff->data + total, rem - total);
+                    if (r > 0) {
+                        total += (size_t)r;
+                        continue;
+                    }
+                    if (r < 0 && errno == EINTR) {
+                        continue;
+                    }
                     buff_push(pool, buff);
                     return -1;
                 }
                 val->buff = buff;
-                buff->lock = r;
+                buff->lock = (ssize_t)total;
                 buff->offset = 0;
                 if (mod_etype(pool, val, 0) || mod_etype(pool, pair, POLLOUT)) {
                     return -1;
