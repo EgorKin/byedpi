@@ -749,14 +749,22 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (splice_pipe[0] < 0) return false;
     if (val->buff || pair->buff || val->sq_buff || pair->sq_buff) return false;
     if (val->tv_ms || pair->tv_ms) return false;
+    if (val->type != EV_TUNNEL || pair->type != EV_TUNNEL) return false;
     
     const struct desync_params *dp = val->dp ? val->dp : pair->dp;
     if (dp && dp->mod_http) {
         return false;
     }
-    /* Включаем zero-copy splice() как только обе стороны уже обменялись
-       первыми пакетами (TLS handshake прошёл, начался основной поток данных) */
-    return val->recv_count > 0 && pair->recv_count > 0;
+    /* В режиме автоподбора (-As / -An) включаем splice только после того,
+       как сервер реально прислал данные (ServerHello прошёл, таймер ожидания ответа снят)
+       и клиент уже отправил свой запрос */
+    if (val->flag == FLAG_CONN) {
+        /* Поток от сервера к клиенту: клиент уже отправил запрос и получил первый ответ */
+        return val->recv_count > 0 && pair->recv_count > 0;
+    }
+    /* Поток от клиента к серверу: включаем splice только после ответа сервера,
+       чтобы последующие запросы в рамках той же сессии не ломали первый раунд */
+    return val->recv_count > 0 && pair->recv_count > 0 && val->round_count >= 1;
 }
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
