@@ -760,17 +760,17 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
        и клиент уже отправил свой запрос */
     if (val->flag == FLAG_CONN) {
         /* Поток от сервера к клиенту: клиент уже отправил запрос и получил первый ответ */
-        return val->recv_count > 0 && pair->recv_count > 0;
+        return val->recv_count > 2048 && pair->recv_count > 0;
     }
     /* Поток от клиента к серверу: включаем splice только после ответа сервера,
        чтобы последующие запросы в рамках той же сессии не ломали первый раунд */
-    return val->recv_count > 0 && pair->recv_count > 0 && val->round_count >= 1;
+    return val->recv_count > 2048 && pair->recv_count > 2048 && val->round_count >= 1;
 }
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
 {
     if (val->buff) return 0;
-    const unsigned int flags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK;
+    const unsigned int flags = SPLICE_F_NONBLOCK;
     while (1) {
         ssize_t n = splice(val->fd, NULL, splice_pipe[1], NULL, 65536, flags);
         if (n == 0) {
