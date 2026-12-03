@@ -33,6 +33,11 @@
         extern int accept4(int, struct sockaddr *__restrict, socklen_t *__restrict, int);
     #endif
     #ifdef __linux__
+        #ifndef _GNU_SOURCE
+        #define _GNU_SOURCE
+        #endif
+        #include <sys/types.h>
+        extern ssize_t splice(int, off_t *, int, off_t *, size_t, unsigned int);
         /* For SO_ORIGINAL_DST only (which is 0x50) */
         #include "linux/netfilter_ipv4.h"
         #ifndef IP6T_SO_ORIGINAL_DST
@@ -45,6 +50,10 @@
 #define RFD_COUNT 2
 
 int server_fd, res_fds[RFD_COUNT];
+
+#ifdef __linux__
+static int splice_pipe[2] = { -1, -1 };
+#endif
 
 static void on_cancel(int sig) {
     shutdown(server_fd, SHUT_RDWR);
@@ -723,6 +732,80 @@ static int on_accept(struct poolhd *pool, struct eval *val, int et)
 }
 
 
+#ifdef __linux__
+static inline bool can_splice(const struct eval *val, const struct eval *pair)
+{
+    if (splice_pipe[0] < 0) return false;
+    if (val->buff || pair->buff || val->sq_buff || pair->sq_buff) return false;
+    if (val->tv_ms || pair->tv_ms) return false;
+    if (params.auto_reconnect) return false;
+    
+    const struct desync_params *dp = val->dp ? val->dp : pair->dp;
+    if (!dp) {
+        return val->round_count >= 1 || pair->round_count >= 1;
+    }
+    if (dp->hosts || dp->proto || dp->ipset || dp->pf) return false;
+    if (dp->parts_n || dp->mod_http || dp->tlsrec_n || dp->tlsminor) return false;
+    
+    int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
+    return val->round_count > max_r && pair->round_count > max_r;
+}
+
+static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
+{
+    const unsigned int flags = SPLICE_F_MOVE | SPLICE_F_NONBLOCK;
+    while (1) {
+        ssize_t n = splice(val->fd, NULL, splice_pipe[1], NULL, 65536, flags);
+        if (n == 0) {
+            return -1;
+        }
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0;
+            }
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        val->recv_count += n;
+        
+        ssize_t sent = 0;
+        while (sent < n) {
+            ssize_t sn = splice(splice_pipe[0], NULL, pair->fd, NULL, n - sent, flags);
+            if (sn > 0) {
+                sent += sn;
+                continue;
+            }
+            if (sn < 0 && errno == EINTR) {
+                continue;
+            }
+            if (sn < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                size_t rem = (size_t)(n - sent);
+                struct buffer *buff = buff_pop(pool, rem > params.bfsize ? rem : params.bfsize);
+                if (!buff) {
+                    return -1;
+                }
+                ssize_t r = read(splice_pipe[0], buff->data, rem);
+                if (r <= 0) {
+                    buff_push(pool, buff);
+                    return -1;
+                }
+                val->buff = buff;
+                buff->lock = r;
+                buff->offset = 0;
+                if (mod_etype(pool, val, 0) || mod_etype(pool, pair, POLLOUT)) {
+                    return -1;
+                }
+                return 0;
+            }
+            return -1;
+        }
+    }
+}
+#endif
+
+
 int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
 {
     ssize_t n = 0;
@@ -765,6 +848,11 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
             return -1;
         }
     }
+    #ifdef __linux__
+    if (!(etype & POLLOUT) && can_splice(val, pair)) {
+        return do_splice_tunnel(pool, val, pair);
+    }
+    #endif
     struct buffer *buff = buff_pop(pool, params.bfsize);
     if (!buff) {
         return -1;
@@ -1091,6 +1179,15 @@ int on_ignore(struct poolhd *pool, struct eval *val, int etype)
 int start_event_loop(int srvfd)
 {
     server_fd = srvfd;
+
+    #ifdef __linux__
+    if (pipe2(splice_pipe, O_NONBLOCK) < 0) {
+        splice_pipe[0] = -1;
+        splice_pipe[1] = -1;
+    } else {
+        fcntl(splice_pipe[1], F_SETPIPE_SZ, 65536);
+    }
+    #endif
     
     struct poolhd *pool = init_pool(params.max_open * 2 + 1);
     if (!pool) {
@@ -1105,6 +1202,14 @@ int start_event_loop(int srvfd)
     loop_event(pool);
     
     LOG(LOG_S, "exit\n");
+
+    #ifdef __linux__
+    if (splice_pipe[0] >= 0) {
+        close(splice_pipe[0]);
+        close(splice_pipe[1]);
+    }
+    #endif
+    
     destroy_pool(pool);
     return 0;
 }
