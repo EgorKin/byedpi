@@ -749,7 +749,7 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (splice_pipe[0] < 0) return false;
     if (val->buff || pair->buff || val->sq_buff || pair->sq_buff) return false;
     if (val->tv_ms || pair->tv_ms) return false;
-    if (val->type != EV_TUNNEL || pair->type != EV_TUNNEL) return false;
+    if (val->cb != &on_tunnel || pair->cb != &on_tunnel) return false;
     
     const struct desync_params *dp = val->dp ? val->dp : pair->dp;
     if (dp && dp->mod_http) {
