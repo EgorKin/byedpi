@@ -37,6 +37,9 @@
         extern int accept4(int, struct sockaddr *__restrict, socklen_t *__restrict, int);
     #endif
     #ifdef __linux__
+        #include <sys/types.h>
+        extern ssize_t splice(int fd_in, off_t *off_in, int fd_out, off_t *off_out, size_t len, unsigned int flags);
+        extern int pipe2(int pipefd[2], int flags);
         #ifndef SPLICE_F_MOVE
         #define SPLICE_F_MOVE 1
         #endif
