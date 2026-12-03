@@ -749,22 +749,14 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (splice_pipe[0] < 0) return false;
     if (val->buff || pair->buff || val->sq_buff || pair->sq_buff) return false;
     if (val->tv_ms || pair->tv_ms) return false;
-    if (params.auto_reconnect) return false;
     
     const struct desync_params *dp = val->dp ? val->dp : pair->dp;
-    if (!dp) {
-        return val->round_count >= 1 || pair->round_count >= 1;
+    if (dp && dp->mod_http) {
+        return false;
     }
-    // Не используем splice только если включена модификация HTTP-заголовков на лету
-    if (dp->mod_http) return false;
-    
-    unsigned int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
-    /* Если данные идут от сервера к клиенту (val->flag == FLAG_CONN),
-       достаточно, чтобы клиент уже завершил раунд (pair->round_count >= max_r) */
-    if (val->flag == FLAG_CONN) {
-        return pair->round_count >= max_r;
-    }
-    return val->round_count > max_r;
+    /* Включаем zero-copy splice() как только обе стороны уже обменялись
+       первыми пакетами (TLS handshake прошёл, начался основной поток данных) */
+    return val->recv_count > 0 && pair->recv_count > 0;
 }
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
