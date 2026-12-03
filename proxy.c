@@ -46,6 +46,9 @@
         #ifndef SPLICE_F_NONBLOCK
         #define SPLICE_F_NONBLOCK 2
         #endif
+        #ifndef F_SETPIPE_SZ
+        #define F_SETPIPE_SZ 1031
+        #endif
         /* For SO_ORIGINAL_DST only (which is 0x50) */
         #include "linux/netfilter_ipv4.h"
         #ifndef IP6T_SO_ORIGINAL_DST
@@ -752,11 +755,11 @@ static inline bool can_splice(const struct eval *val, const struct eval *pair)
     if (!dp) {
         return val->round_count >= 1 || pair->round_count >= 1;
     }
-    if (dp->hosts || dp->proto || dp->ipset || dp->pf[0] || dp->pf[1]) return false;
-    if (dp->parts_n || dp->mod_http || dp->tlsrec_n || dp->tlsminor) return false;
+    // Не используем splice только если включена модификация HTTP-заголовков на лету
+    if (dp->mod_http) return false;
     
     unsigned int max_r = dp->rounds[1] ? dp->rounds[1] : (dp->rounds[0] ? dp->rounds[0] : 1);
-    return val->round_count > max_r && pair->round_count > max_r;
+    return val->round_count > max_r || pair->round_count > max_r;
 }
 
 static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *pair)
