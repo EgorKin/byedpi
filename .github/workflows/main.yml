@@ -56,7 +56,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: test-splice
 
       - name: Set up build tools
         env:
@@ -101,7 +101,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: test-splice
 
       - name: Set up build tools
         run: |
@@ -132,7 +132,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: test-splice
 
       - name: Set up Cygwin
         uses: cygwin/cygwin-install-action@v4
@@ -162,7 +162,7 @@ jobs:
     permissions:
       contents: write
     env:
-      tag_name: latest
+      tag_name: test-latest
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts
@@ -174,8 +174,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release delete ${{ env.tag_name }} --cleanup-tag -y -R ${{ github.repository }} || true
-          echo "DATE=$(gh api repos/$REPO/commits/main --jq '.commit.committer.date' | date -f - +%Y%m%d)" >> $GITHUB_ENV
-          echo "SHA_SHORT=$(gh api repos/$REPO/commits/main --jq '.sha[:7]')" >> $GITHUB_ENV
+          echo "DATE=$(gh api repos/$REPO/commits/test-splice --jq '.commit.committer.date' | date -f - +%Y%m%d)" >> $GITHUB_ENV
+          echo "SHA_SHORT=$(gh api repos/$REPO/commits/test-splice --jq '.sha[:7]')" >> $GITHUB_ENV
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
@@ -186,7 +186,7 @@ jobs:
           name: ${{ env.DATE }}
           body: |
             * Commit: hufrea/byedpi@${{ env.SHA_SHORT }}
-          target_commitish : main
+          target_commitish : test-splice
           files: |
             ./**/byedpi-*.tar.gz
             ./**/byedpi-*.zip
