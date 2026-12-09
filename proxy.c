@@ -744,6 +744,23 @@ static int on_accept(struct poolhd *pool, struct eval *val, int et)
 
 
 #ifdef __linux__
+// код гарантирует, что splice_pipe всегда остаётся пустым даже при обрыве соединения или нехватке памяти
+static void drain_splice_pipe(size_t rem)
+{
+    char discard[4096];
+    while (rem > 0) {
+        size_t chunk = rem < sizeof(discard) ? rem : sizeof(discard);
+        ssize_t r = read(splice_pipe[0], discard, chunk);
+        if (r > 0) {
+            rem -= (size_t)r;
+        } else if (r < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
 static inline bool can_splice(const struct eval *val, const struct eval *pair)
 {
     if (splice_pipe[0] < 0) return false;
@@ -809,6 +826,7 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
                 size_t rem = (size_t)(n - sent);
                 struct buffer *buff = buff_pop(pool, rem > params.bfsize ? rem : params.bfsize);
                 if (!buff) {
+					drain_splice_pipe(rem);
                     return -1;
                 }
                 size_t total = 0;
@@ -822,6 +840,7 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
                         continue;
                     }
                     buff_push(pool, buff);
+					drain_splice_pipe(rem - total);
                     return -1;
                 }
                 val->buff = buff;
@@ -832,6 +851,7 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
                 }
                 return 0;
             }
+			drain_splice_pipe((size_t)(n - sent));
             return -1;
         }
     }
@@ -845,9 +865,14 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     bool wait = false;
     struct eval *pair = val->pair;
 
+	// POLLERR (Ошибка на сокете)
+	// POLLHUP (Hang Up — обрыв связи)
+	// POLLNVAL (Invalid request — невалидный дескриптор val->fd)
     if (etype & (POLLERR | POLLHUP | POLLNVAL)) {
         return -1;
     }
+	// POLLRDHUP(Read Hang Up): удалённая сторона закрыла свой канал отправки, от неё новых данных больше не будет, но на прием оно еще работает
+	// мы ей может отправить недоотправленный запрос из val->buff если он не 0. А если там ничего нет - сразу может закрывать это соединение
     if ((etype & POLLRDHUP) && !val->buff) {
         return -1;
     }
@@ -856,31 +881,42 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
             val->to_count, val->fd, straddr(val->addr).s);
         return on_timeout(pool, val);
     }
+
+	// доотправка данных, когда сработал POLLOUT - т.е. сокет для записи pair всё отправит и готов принять остаток данных
     if (etype & POLLOUT || etype == POLLTIMEOUT) {
         LOG(LOG_L, "pollout (fd=%d)\n", val->fd);
         val = pair;
         pair = val->pair;
     }
     if (val->buff) {
-        n = val->buff->lock - val->buff->offset;
+        n = val->buff->lock - val->buff->offset; // сколько осталось отправить (всего_считано - уже_отправлено_ранее)
         
+		// пробуем отправить кусок данных из буфера val->buff в pair, в sn получим сколько реально отправилось
         ssize_t sn = tcp_send_hook(pool, pair, val->buff, &val->buff->lock, &wait);
         if (sn < 0) {
-            return -1;
+            return -1; // если произошла ошибка при отправке
         }
         if (sn < n || wait) {
-            val->buff->offset += sn;
+            val->buff->offset += sn; // если повторно отправили снова не всё то увеличиваем offset на кол-во отправленных байт
             return 0;
         }
+		// а если всё успешно доотправилось
         buff_push(pool, val->buff);
         val->buff = 0;
         
+		// и для сокета чтения val и для сокета записи pair
+		// вместо ожидания только входящих данных для их чтения (POLLIN)
+		// возвращаем оба сокета в штатный режим
+		// чтобы дополнительно ловить закрытие соединения удалённой стороной
+		// для исправления зависания/зацикливания при закрытии соединений
         if (mod_etype(pool, val, _POLLDEF) ||
                 mod_etype(pool, pair, _POLLDEF)) {
             uniperror("mod_etype");
             return -1;
         }
     }
+
+	// вызов нового кода передачи данных между буферами через splice()
     #ifdef __linux__
     if (!(etype & POLLOUT) && can_splice(val, pair)) {
         return do_splice_tunnel(pool, val, pair);
@@ -893,17 +929,22 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     }
     val->buff = buff;
     do {
+		// читаем кусок данных из val в буфер buff
         n = tcp_recv_hook(pool, val, buff);
         if (n == 0) {
-            // закрываем туннель, чтобы POLLRDHUP не крутил epoll вхолостую
-            return -1;
+			// сокет val прислал EOF(EndOfFile) и удаленная сторона закрыла соединение
+            // закрываем туннель, чтобы POLLIN | POLLRDHUP не крутил epoll вхолостую
+			// иначе при break; тут сокет val останется в пуле и мы снова придем сюда по POLLIN | POLLRDHUP и снова n будет = 0
+            return -1; // сообщаем пулу что соединение надо закрыть и удалить из epoll
         }
         if (n < 0 ) return -1;
         
+		// пробуем отправить кусок данных из буфера buff в pair, в sn получим сколько реально отправилось
         ssize_t sn = tcp_send_hook(pool, pair, buff, &n, &wait);
         if (sn < 0) {
             return -1;
         }
+		// если все считанные из val данные не удалось сразу отправить в сокет pair то
         if (sn < n || wait) {
             if (sn < n) {
                 LOG(LOG_S, "send: %zd != %zd (fd=%d)\n", sn, n, pair->fd);
@@ -911,15 +952,17 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
             else {
                 LOG(LOG_S, "send: %zd, but not done yet (fd=%d)\n", sn, pair->fd);
             }
-            buff->lock = n;
-            buff->offset = sn;
+            buff->lock = n; // сколько всего пришло данных
+            buff->offset = sn; // сколько удалось отправить
             
+			// для val(отправителя) отключается чтение (POLLIN снимается) чтобы не накапливать новые данные в памяти, пока все старые не ушли
+			// для pair(получателя) включается POLLOUT (ожидание освобождения буфера отправки)
             if (mod_etype(pool, val, 0) ||
                     mod_etype(pool, pair, !wait ? POLLOUT : 0)) {
                 uniperror("mod_etype");
                 return -1;
             }
-            return 0;
+            return 0; // уходим отсюда чтобы придти потом по POLLOUT
         }
     } while (n == (ssize_t )buff->size);
     buff_push(pool, val->buff);
@@ -1216,10 +1259,13 @@ int start_event_loop(int srvfd)
 
     #ifdef __linux__
     if (pipe2(splice_pipe, O_NONBLOCK) < 0) {
-        splice_pipe[0] = -1;
-        splice_pipe[1] = -1;
+		// если неблокирующий pipe не создался
+        splice_pipe[0] = -1; //fd для чтения недействительный
+        splice_pipe[1] = -1; //fd для записи недействительный
     } else {
-        fcntl(splice_pipe[1], F_SETPIPE_SZ, 65536);
+		// если pipe успешно создался то установим ему размер в 64KB
+        if (fcntl(splice_pipe[1], F_SETPIPE_SZ, 65536) < 0)
+			LOG(LOG_S, "Error while set PIPE size to 64KB\n");
     }
     #endif
 
@@ -1240,6 +1286,8 @@ int start_event_loop(int srvfd)
     if (splice_pipe[0] >= 0) {
         close(splice_pipe[0]);
         close(splice_pipe[1]);
+		splice_pipe[0] = -1; //fd для чтения недействительный
+        splice_pipe[1] = -1; //fd для записи недействительный
     }
     #endif
     destroy_pool(pool);
