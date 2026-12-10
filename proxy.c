@@ -766,7 +766,7 @@ int on_tunnel(struct poolhd *pool, struct eval *val, int etype)
     val->buff = buff;
     do {
         n = tcp_recv_hook(pool, val, buff);
-        if (n == 0) break;
+        if (n == 0) return -1;
         if (n < 0 ) return -1;
         
         ssize_t sn = tcp_send_hook(pool, pair, buff, &n, &wait);
