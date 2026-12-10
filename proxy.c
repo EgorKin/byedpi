@@ -789,8 +789,7 @@ static int do_splice_tunnel(struct poolhd *pool, struct eval *val, struct eval *
     if (val->buff) return 0;
     const unsigned int flags = SPLICE_F_NONBLOCK;
     while (1) {
-        size_t max_chunk = params.bfsize > 0 ? params.bfsize : 16384;
-        ssize_t n = splice(val->fd, NULL, splice_pipe[1], NULL, max_chunk, flags);
+        ssize_t n = splice(val->fd, NULL, splice_pipe[1], NULL, params.bfsize, flags);
         if (n == 0) {
             return -1;
         }
